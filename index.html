@@ -1081,7 +1081,7 @@
             const name = document.getElementById('env-name').value.trim();
             const budget = parseFloat(document.getElementById('env-budget').value);
             if (name && !isNaN(budget) && budget > 0) {
-                db.envelopes.push({ id: Date.now(), name, budget, spent: 0, history: [], icon: formStates.env.icon, color: formStates.env.color });
+                db.envelopes.push({ id: Date.now(), name, budget, spent: 0, history: [], icon: formStates.env.icon, color: formStates.env.color, autoReset: true });
                 document.getElementById('env-name').value = ''; document.getElementById('env-budget').value = '';
                 document.getElementById('form-envelope-toggle').removeAttribute('open');
                 const details = document.getElementById('env-appearance-details');
@@ -1142,21 +1142,40 @@
                 }
             }
         }
+		
+		function toggleEnvelopeAutoReset(id) {
+			const env = db.envelopes.find(e => e.id === id);
+			if (env) {
+			env.autoReset = env.autoReset === false ? true : false;
+			saveToFirebase();
+			}
+		}
 
         function resetMonthExpenses() {
-            openModal({ title: "Nouveau mois", desc: "Remettre les dépenses à 0€, décocher les charges communes et supprimer les dépenses perso ?", confirmText: "Oui, réinitialiser" }, (confirm) => {
-                if (confirm) {
-                    if (db.envelopes) db.envelopes.forEach(e => { e.spent = 0; e.history = []; }); 
-                    if (db.expenses) db.expenses.forEach(e => e.paid = false);
-                    saveToFirebase();
-                    
-                    localDb.personalExpenses = [];
-                    saveToLocal();
-                    
-                    showToast("Nouveau mois initialisé");
-                }
-            });
+    openModal({
+        title: "Nouveau mois",
+        desc: "Remettre à 0€ les enveloppes cochées, décocher les charges communes et supprimer les dépenses perso ?",
+        confirmText: "Oui, réinitialiser"
+    }, (confirm) => {
+        if (confirm) {
+            if (db.envelopes) {
+                db.envelopes.forEach(e => {
+                    if (e.autoReset !== false) {
+                        e.spent = 0;
+                        e.history = [];
+                    }
+                });
+            }
+            if (db.expenses) db.expenses.forEach(e => e.paid = false);
+            saveToFirebase();
+
+            localDb.personalExpenses = [];
+            saveToLocal();
+
+            showToast("Nouveau mois initialisé");
         }
+    });
+}
 
         function updatePersonalSalary() {
             const amount = parseFloat(document.getElementById('perso-salary-input').value);
@@ -1335,6 +1354,7 @@
                 const over = e.spent > e.budget;
                 const color = e.color || '#00b4d8';
                 const icon = e.icon || 'fa-basket-shopping';
+				const autoReset = e.autoReset !== false;
 
                 envList.innerHTML += `
                     <div class="bg-white p-5 rounded-xl shadow-xs border border-slate-100">
@@ -1353,17 +1373,14 @@
                         <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden mb-3">
                             <div class="h-full rounded-full transition-all duration-300 ${over ? 'bg-rose-500' : ''}" style="width: ${pct}%; ${!over ? `background-color: ${color};` : ''}"></div>
                         </div>
-                        <div class="flex flex-wrap justify-between items-center gap-3 mt-3">
-                            <div class="flex gap-4 text-xs text-slate-500">
-                                <span>Plafond : <span onclick="editAmount('envelopes', ${e.id})" class="font-bold text-slate-700 cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted transition">${e.budget.toFixed(2)} €</span></span>
-                                <span>Dépensé : <span class="font-bold text-slate-700">${e.spent.toFixed(2)} €</span></span>
-                            </div>
-                            <div class="flex w-full sm:w-auto gap-2 text-sm ml-auto mt-3 sm:mt-0">
-                                <input type="text" id="manual-name-${e.id}" placeholder="Nom (opt.)" class="w-full min-w-0 p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500">
-                                <input type="number" inputmode="decimal" id="manual-input-${e.id}" placeholder="€" step="0.01" class="w-20 sm:w-24 p-2 bg-slate-50 border border-slate-200 rounded-lg text-center focus:outline-none focus:border-indigo-500 flex-shrink-0">
-                                <button onclick="manualSpend(${e.id})" class="bg-slate-900 hover:bg-slate-800 text-white font-bold px-3 py-2 rounded-lg transition shadow-sm flex-shrink-0">OK</button>
-                            </div>
-                        </div>
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
+    <span>Plafond : <span onclick="editAmount('envelopes', ${e.id})" class="font-bold text-slate-700 cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted transition">${e.budget.toFixed(2)} €</span></span>
+    <span>Dépensé : <span class="font-bold text-slate-700">${e.spent.toFixed(2)} €</span></span>
+    <label class="inline-flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-700" title="Réinitialiser cette enveloppe lors du passage au nouveau mois">
+        <input type="checkbox" ${autoReset ? 'checked' : ''} onchange="toggleEnvelopeAutoReset(${e.id})" class="w-3.5 h-3.5 rounded accent-indigo-600 cursor-pointer">
+        <span>Réinit.</span>
+    </label>
+</div>
                         ${e.history && e.history.length > 0 ? `
                         <details class="mt-4 border-t border-slate-100 pt-3 group/hist [&_summary::-webkit-details-marker]:hidden">
                             <summary class="text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer flex justify-between items-center outline-none">
