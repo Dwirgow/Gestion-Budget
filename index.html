@@ -340,6 +340,7 @@
 						</div>
 						<span class="text-xs text-slate-400 italic">Cochez quand passé</span>
 					</div>
+					<div id="loan-pinned-card"></div>
                     <div id="expenses-list" class="space-y-2"></div>
                 </div>
             </div>
@@ -576,7 +577,8 @@
             revenus: [],
             expenses: [],
             envelopes: [],
-            prorata: { sal1: '', sal2: '', besoin: '' }
+            prorata: { sal1: '', sal2: '', besoin: '' },
+            loan: { title: "Crédit", total: 24000, monthlyAmount: 0, paidThisMonth: false, currentPaymentId: 0, history: [] }
         };
 
         let localDb = {
@@ -618,12 +620,15 @@
                         if (!db.expenses) db.expenses = [];
                         if (!db.envelopes) db.envelopes = [];
                         if (!db.prorata) db.prorata = { sal1: '', sal2: '', besoin: '' };
+                        if (!db.loan) db.loan = { title: "Crédit", total: 24000, monthlyAmount: 0, paidThisMonth: false, currentPaymentId: 0, history: [] };
+                        if (!db.loan.history) db.loan.history = [];
                     } else {
                         db = {
                             revenus: [{ id: 1, name: "Virement compte commun", amount: 1500 }],
                             expenses: [{ id: 2, name: "Loyer", amount: 700, paid: false, icon: 'fa-house', color: '#03045e' }],
                             envelopes: [{ id: 3, name: "Courses", budget: 300, spent: 0, color: "#00b4d8", icon: 'fa-basket-shopping' }],
-                            prorata: { sal1: '', sal2: '', besoin: '' }
+                            prorata: { sal1: '', sal2: '', besoin: '' },
+                            loan: { title: "Crédit", total: 24000, monthlyAmount: 0, paidThisMonth: false, currentPaymentId: 0, history: [] }
                         };
                         saveToFirebase();
                     }
@@ -1081,7 +1086,7 @@
             const name = document.getElementById('env-name').value.trim();
             const budget = parseFloat(document.getElementById('env-budget').value);
             if (name && !isNaN(budget) && budget > 0) {
-                db.envelopes.push({ id: Date.now(), name, budget, spent: 0, history: [], icon: formStates.env.icon, color: formStates.env.color, autoReset: true });
+                db.envelopes.push({ id: Date.now(), name, budget, spent: 0, history: [], icon: formStates.env.icon, color: formStates.env.color });
                 document.getElementById('env-name').value = ''; document.getElementById('env-budget').value = '';
                 document.getElementById('form-envelope-toggle').removeAttribute('open');
                 const details = document.getElementById('env-appearance-details');
@@ -1142,40 +1147,28 @@
                 }
             }
         }
-		
-		function toggleEnvelopeAutoReset(id) {
-			const env = db.envelopes.find(e => e.id === id);
-			if (env) {
-			env.autoReset = env.autoReset === false ? true : false;
-			saveToFirebase();
-			}
-		}
 
         function resetMonthExpenses() {
-    openModal({
-        title: "Nouveau mois",
-        desc: "Remettre à 0€ les enveloppes cochées, décocher les charges communes et supprimer les dépenses perso ?",
-        confirmText: "Oui, réinitialiser"
-    }, (confirm) => {
-        if (confirm) {
-            if (db.envelopes) {
-                db.envelopes.forEach(e => {
-                    if (e.autoReset !== false) {
-                        e.spent = 0;
-                        e.history = [];
+            openModal({ title: "Nouveau mois", desc: "Remettre les dépenses à 0€, décocher les charges communes et supprimer les dépenses perso ?", confirmText: "Oui, réinitialiser" }, (confirm) => {
+                if (confirm) {
+                    if (db.envelopes) db.envelopes.forEach(e => { e.spent = 0; e.history = []; }); 
+                    if (db.expenses) db.expenses.forEach(e => e.paid = false);
+                    if (db.loan) {
+                        db.loan.paidThisMonth = false;
+                        db.loan.currentPaymentId = 0;
+                        const totalPaid = (db.loan.history || []).reduce((sum, h) => sum + h.amount, 0);
+                        const rem = Math.max(0, (db.loan.total || 24000) - totalPaid);
+                        if (db.loan.monthlyAmount > rem) db.loan.monthlyAmount = rem;
                     }
-                });
-            }
-            if (db.expenses) db.expenses.forEach(e => e.paid = false);
-            saveToFirebase();
-
-            localDb.personalExpenses = [];
-            saveToLocal();
-
-            showToast("Nouveau mois initialisé");
+                    saveToFirebase();
+                    
+                    localDb.personalExpenses = [];
+                    saveToLocal();
+                    
+                    showToast("Nouveau mois initialisé");
+                }
+            });
         }
-    });
-}
 
         function updatePersonalSalary() {
             const amount = parseFloat(document.getElementById('perso-salary-input').value);
@@ -1219,6 +1212,274 @@
         function togglePersonalExpensePaid(id) {
             const exp = localDb.personalExpenses.find(e => e.id === id);
             if (exp) { exp.paid = !exp.paid; saveToLocal(); }
+        }
+		
+		// --- GESTION DU CRÉDIT ÉVOLUTIF ---
+        function ensureLoanState() {
+            if (!db.loan) {
+                db.loan = { title: "Crédit", total: 24000, monthlyAmount: 0, paidThisMonth: false, currentPaymentId: 0, history: [] };
+            }
+            if (!db.loan.history) db.loan.history = [];
+        }
+
+        function getLoanRemaining(excludePaymentId = 0) {
+            ensureLoanState();
+            const paid = db.loan.history
+                .filter(h => h.id !== excludePaymentId)
+                .reduce((sum, h) => sum + h.amount, 0);
+            return Math.max(0, (db.loan.total || 24000) - paid);
+        }
+
+        function toggleLoanPaid(checkboxEl) {
+            ensureLoanState();
+
+            // Si on décoche l'échéance du mois en cours : annule le versement du mois
+            if (db.loan.paidThisMonth) {
+                if (db.loan.currentPaymentId) {
+                    db.loan.history = db.loan.history.filter(h => h.id !== db.loan.currentPaymentId);
+                }
+                db.loan.paidThisMonth = false;
+                db.loan.currentPaymentId = 0;
+                saveToFirebase();
+                showToast("Échéance décochée (capital réajusté)");
+                return;
+            }
+
+            const rem = getLoanRemaining();
+            if (rem <= 0) {
+                if (checkboxEl) checkboxEl.checked = false;
+                showToast("Ce crédit est déjà intégralement remboursé !", true);
+                return;
+            }
+
+            // Si aucune mensualité n'est définie (0 €), on demande le montant à la volée
+            if (!db.loan.monthlyAmount || db.loan.monthlyAmount <= 0) {
+                if (checkboxEl) checkboxEl.checked = false;
+                openModal({
+                    title: "Montant remboursé ce mois-ci (€) :",
+                    desc: "Saisissez la mensualité versée pour valider l'échéance.",
+                    type: 'number',
+                    value: ''
+                }, (valStr) => {
+                    if (valStr !== null && valStr !== "") {
+                        const val = parseFloat(valStr.toString().replace(',', '.'));
+                        if (!isNaN(val) && val > 0) {
+                            const finalAmount = Math.min(val, getLoanRemaining());
+                            const paymentId = Date.now();
+                            db.loan.monthlyAmount = finalAmount;
+                            db.loan.paidThisMonth = true;
+                            db.loan.currentPaymentId = paymentId;
+                            db.loan.history.push({
+                                id: paymentId,
+                                amount: finalAmount,
+                                date: new Date().toLocaleDateString('fr-FR')
+                            });
+                            saveToFirebase();
+                            showToast("Remboursement déduit du crédit !");
+                        } else {
+                            showToast("Montant invalide", true);
+                        }
+                    }
+                });
+                return;
+            }
+
+            // Cas standard : mensualité déjà définie
+            const finalAmount = Math.min(db.loan.monthlyAmount, rem);
+            const paymentId = Date.now();
+            db.loan.monthlyAmount = finalAmount;
+            db.loan.paidThisMonth = true;
+            db.loan.currentPaymentId = paymentId;
+            db.loan.history.push({
+                id: paymentId,
+                amount: finalAmount,
+                date: new Date().toLocaleDateString('fr-FR')
+            });
+            saveToFirebase();
+            showToast("Mensualité déduite du capital restant !");
+        }
+
+        function editLoanMonthlyAmount() {
+            ensureLoanState();
+            openModal({
+                title: "Mensualité prévue ce mois-ci (€) :",
+                desc: "Mettez 0 si vous ne faites aucun remboursement ce mois-ci.",
+                type: 'number',
+                value: db.loan.monthlyAmount || ''
+            }, (valStr) => {
+                if (valStr !== null && valStr !== "") {
+                    const val = parseFloat(valStr.toString().replace(',', '.'));
+                    if (!isNaN(val) && val >= 0) {
+                        const maxAllowed = getLoanRemaining(db.loan.currentPaymentId || 0);
+                        const finalVal = Math.min(val, maxAllowed);
+
+                        if (db.loan.paidThisMonth) {
+                            if (finalVal === 0) {
+                                db.loan.history = db.loan.history.filter(h => h.id !== db.loan.currentPaymentId);
+                                db.loan.paidThisMonth = false;
+                                db.loan.currentPaymentId = 0;
+                            } else if (db.loan.currentPaymentId) {
+                                const curr = db.loan.history.find(h => h.id === db.loan.currentPaymentId);
+                                if (curr) curr.amount = finalVal;
+                            }
+                        }
+
+                        db.loan.monthlyAmount = finalVal;
+                        saveToFirebase();
+                        showToast("Mensualité du mois mise à jour");
+                    } else {
+                        showToast("Montant invalide", true);
+                    }
+                }
+            });
+        }
+
+        function editLoanTitle() {
+            ensureLoanState();
+            openModal({ title: "Modifier le nom du crédit :", type: 'text', value: db.loan.title }, (newTitle) => {
+                if (newTitle && newTitle.trim() !== "") {
+                    db.loan.title = newTitle.trim();
+                    saveToFirebase();
+                    showToast("Nom du crédit mis à jour");
+                }
+            });
+        }
+
+        function editLoanTotal() {
+            ensureLoanState();
+            openModal({ title: "Capital total emprunté (€) :", type: 'number', value: db.loan.total }, (valStr) => {
+                if (valStr !== null && valStr !== "") {
+                    const val = parseFloat(valStr.toString().replace(',', '.'));
+                    if (!isNaN(val) && val > 0) {
+                        db.loan.total = val;
+                        saveToFirebase();
+                        showToast("Capital total mis à jour");
+                    } else {
+                        showToast("Montant invalide", true);
+                    }
+                }
+            });
+        }
+
+        function editLoanHistoryItem(historyId) {
+            ensureLoanState();
+            const item = db.loan.history.find(h => h.id === historyId);
+            if (!item) return;
+
+            openModal({ title: "Modifier ce remboursement (€) :", type: 'number', value: item.amount }, (valStr) => {
+                if (valStr !== null && valStr !== "") {
+                    const val = parseFloat(valStr.toString().replace(',', '.'));
+                    if (!isNaN(val) && val > 0) {
+                        const maxAllowed = getLoanRemaining(historyId);
+                        const finalVal = Math.min(val, maxAllowed);
+                        item.amount = finalVal;
+                        if (historyId === db.loan.currentPaymentId) {
+                            db.loan.monthlyAmount = finalVal;
+                        }
+                        saveToFirebase();
+                        showToast("Versement mis à jour");
+                    } else {
+                        showToast("Montant invalide", true);
+                    }
+                }
+            });
+        }
+
+        function deleteLoanHistoryItem(historyId) {
+            ensureLoanState();
+            openModal({
+                title: "Supprimer ce remboursement ?",
+                desc: "Le montant sera réintégré au capital restant dû.",
+                confirmText: "Supprimer",
+                isDanger: true
+            }, (confirm) => {
+                if (confirm) {
+                    db.loan.history = db.loan.history.filter(h => h.id !== historyId);
+                    if (historyId === db.loan.currentPaymentId) {
+                        db.loan.paidThisMonth = false;
+                        db.loan.currentPaymentId = 0;
+                    }
+                    saveToFirebase();
+                    showToast("Remboursement supprimé");
+                }
+            });
+        }
+
+        function renderLoanCard() {
+            const container = document.getElementById('loan-pinned-card');
+            if (!container) return;
+
+            ensureLoanState();
+            const loan = db.loan;
+            const history = loan.history;
+            const total = loan.total || 24000;
+            const monthly = loan.monthlyAmount || 0;
+            const isPaid = loan.paidThisMonth === true;
+
+            const totalPaid = history.reduce((sum, h) => sum + h.amount, 0);
+            const remaining = Math.max(0, total - totalPaid);
+            const pct = total > 0 ? Math.min(100, (totalPaid / total) * 100) : 0;
+            const isFinished = remaining <= 0;
+            const safeTitle = (loan.title || 'Crédit').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+            container.innerHTML = `
+                <div class="bg-white p-4 rounded-xl shadow-xs border-2 ${isPaid ? 'border-emerald-100 bg-emerald-50/20' : 'border-indigo-100'} transition mb-3">
+                    <div class="flex justify-between items-center gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <input type="checkbox" ${isPaid ? 'checked' : ''} ${isFinished && !isPaid ? 'disabled' : ''} onchange="toggleLoanPaid(this)" class="check-expense" title="Cocher quand la mensualité est passée">
+                            <div class="w-9 h-9 rounded-lg flex items-center justify-center text-white shadow-sm flex-shrink-0 ${isPaid || isFinished ? 'bg-emerald-500' : 'bg-indigo-600'}">
+                                <i class="fa-solid fa-landmark text-sm"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span onclick="editLoanTitle()" class="font-bold text-sm cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted truncate ${isPaid ? 'line-through text-slate-400' : 'text-slate-800'}">${safeTitle}</span>
+                                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${isFinished || isPaid ? 'bg-emerald-100 text-emerald-700' : 'bg-indigo-50 text-indigo-600'}">
+                                        ${isFinished ? 'Crédit soldé !' : isPaid ? 'Payé ce mois' : 'Mensualité libre'}
+                                    </span>
+                                </div>
+                                <div class="text-xs text-slate-500 mt-0.5">
+                                    Reste : <strong class="text-slate-800">${remaining.toFixed(2)} €</strong> sur <span onclick="editLoanTotal()" class="cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted font-medium" title="Modifier le capital initial">${total.toFixed(2)} €</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <button type="button" onclick="editLoanMonthlyAmount()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-bold transition flex-shrink-0 ${monthly > 0 ? (isPaid ? 'bg-slate-50 border-slate-200 text-slate-500' : 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100') : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'}" title="Modifier la mensualité de ce mois">
+                            <span>${monthly > 0 ? monthly.toFixed(2) + ' €' : 'Définir €'}</span>
+                            <i class="fa-solid fa-pen text-[10px] opacity-70"></i>
+                        </button>
+                    </div>
+
+                    <div class="mt-3 pt-2.5 border-t border-slate-100">
+                        <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden mb-1.5">
+                            <div class="h-full rounded-full transition-all duration-500 ${isFinished ? 'bg-emerald-500' : 'bg-indigo-600'}" style="width: ${pct}%"></div>
+                        </div>
+                        <div class="flex justify-between items-center text-[11px] text-slate-500">
+                            <span>Remboursé : <strong class="text-emerald-600">${totalPaid.toFixed(2)} €</strong> (${pct.toFixed(1)}%)</span>
+                            <span>${history.length} versement${history.length > 1 ? 's' : ''}</span>
+                        </div>
+                    </div>
+
+                    ${history.length > 0 ? `
+                    <details class="mt-2.5 pt-2.5 border-t border-slate-100 group/loanhist [&_summary::-webkit-details-marker]:hidden">
+                        <summary class="text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer flex justify-between items-center outline-none">
+                            <span>Historique des remboursements</span>
+                            <i class="fa-solid fa-chevron-down text-slate-400 transition-transform duration-200 group-open/loanhist:rotate-180"></i>
+                        </summary>
+                        <div class="mt-2.5 space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                            ${history.slice().reverse().map(h => `
+                                <div class="flex justify-between items-center text-xs bg-slate-50 p-2 rounded-lg border border-slate-100">
+                                    <span class="text-slate-500 font-medium">${h.date || ''} ${h.id === loan.currentPaymentId ? '<span class="text-[10px] text-indigo-500 font-bold ml-1">(Ce mois)</span>' : ''}</span>
+                                    <div class="flex items-center gap-3">
+                                        <span onclick="editLoanHistoryItem(${h.id})" class="font-bold text-emerald-600 cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted">-${h.amount.toFixed(2)} €</span>
+                                        <button onclick="deleteLoanHistoryItem(${h.id})" class="text-slate-300 hover:text-rose-500 transition" title="Supprimer ce versement"><i class="fa-solid fa-xmark text-sm"></i></button>
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </details>
+                    ` : ''}
+                </div>
+            `;
         }
 
         function renderAll() {
@@ -1325,6 +1586,15 @@
                     </div>`;
             });
 			
+			// Intègre la mensualité du mois aux charges communes et affiche la carte du crédit
+            if (db.loan && db.loan.monthlyAmount > 0) {
+                totalExpenses += db.loan.monthlyAmount;
+                if (!db.loan.paidThisMonth) {
+                    unpaidCommonExpenses += db.loan.monthlyAmount;
+                }
+            }
+            renderLoanCard();
+			
 			const expResteAPayerEl = document.getElementById('exp-reste-a-payer');
             if (expResteAPayerEl) {
                 expResteAPayerEl.innerText = unpaidCommonExpenses.toFixed(2) + " €";
@@ -1354,7 +1624,6 @@
                 const over = e.spent > e.budget;
                 const color = e.color || '#00b4d8';
                 const icon = e.icon || 'fa-basket-shopping';
-				const autoReset = e.autoReset !== false;
 
                 envList.innerHTML += `
                     <div class="bg-white p-5 rounded-xl shadow-xs border border-slate-100">
@@ -1373,14 +1642,17 @@
                         <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden mb-3">
                             <div class="h-full rounded-full transition-all duration-300 ${over ? 'bg-rose-500' : ''}" style="width: ${pct}%; ${!over ? `background-color: ${color};` : ''}"></div>
                         </div>
-                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
-    <span>Plafond : <span onclick="editAmount('envelopes', ${e.id})" class="font-bold text-slate-700 cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted transition">${e.budget.toFixed(2)} €</span></span>
-    <span>Dépensé : <span class="font-bold text-slate-700">${e.spent.toFixed(2)} €</span></span>
-    <label class="inline-flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-700" title="Réinitialiser cette enveloppe lors du passage au nouveau mois">
-        <input type="checkbox" ${autoReset ? 'checked' : ''} onchange="toggleEnvelopeAutoReset(${e.id})" class="w-3.5 h-3.5 rounded accent-indigo-600 cursor-pointer">
-        <span>Réinit.</span>
-    </label>
-</div>
+                        <div class="flex flex-wrap justify-between items-center gap-3 mt-3">
+                            <div class="flex gap-4 text-xs text-slate-500">
+                                <span>Plafond : <span onclick="editAmount('envelopes', ${e.id})" class="font-bold text-slate-700 cursor-pointer hover:text-indigo-600 hover:underline decoration-dotted transition">${e.budget.toFixed(2)} €</span></span>
+                                <span>Dépensé : <span class="font-bold text-slate-700">${e.spent.toFixed(2)} €</span></span>
+                            </div>
+                            <div class="flex w-full sm:w-auto gap-2 text-sm ml-auto mt-3 sm:mt-0">
+                                <input type="text" id="manual-name-${e.id}" placeholder="Nom (opt.)" class="w-full min-w-0 p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500">
+                                <input type="number" inputmode="decimal" id="manual-input-${e.id}" placeholder="€" step="0.01" class="w-20 sm:w-24 p-2 bg-slate-50 border border-slate-200 rounded-lg text-center focus:outline-none focus:border-indigo-500 flex-shrink-0">
+                                <button onclick="manualSpend(${e.id})" class="bg-slate-900 hover:bg-slate-800 text-white font-bold px-3 py-2 rounded-lg transition shadow-sm flex-shrink-0">OK</button>
+                            </div>
+                        </div>
                         ${e.history && e.history.length > 0 ? `
                         <details class="mt-4 border-t border-slate-100 pt-3 group/hist [&_summary::-webkit-details-marker]:hidden">
                             <summary class="text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer flex justify-between items-center outline-none">
